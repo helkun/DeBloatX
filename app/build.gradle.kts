@@ -111,6 +111,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation("com.github.MuntashirAkon:libadb-android:3.1.0")
+  implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
