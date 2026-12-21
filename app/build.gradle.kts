@@ -80,7 +80,8 @@ android {
         "META-INF/*.RSA"
       )
       pickFirsts += setOf(
-        "META-INF/services/*"
+        "META-INF/services/*",
+        "org/bouncycastle/**"
       )
     }
   }
@@ -171,4 +172,9 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+
+configurations.all {
+  exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
 }
