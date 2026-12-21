@@ -60,6 +60,31 @@ android {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
+
+  packaging {
+    resources {
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "META-INF/DEPENDENCIES",
+        "META-INF/LICENSE",
+        "META-INF/LICENSE.txt",
+        "META-INF/LICENSE.md",
+        "META-INF/NOTICE",
+        "META-INF/NOTICE.txt",
+        "META-INF/NOTICE.md",
+        "META-INF/ASL2.0",
+        "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+        "META-INF/*.kotlin_module",
+        "META-INF/*.SF",
+        "META-INF/*.DSA",
+        "META-INF/*.RSA"
+      )
+      pickFirsts += setOf(
+        "META-INF/services/*"
+      )
+    }
+  }
+
   buildFeatures {
     compose = true
     buildConfig = true
