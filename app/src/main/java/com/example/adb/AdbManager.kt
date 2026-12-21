@@ -1,8 +1,8 @@
 package com.example.adb
 
 import android.content.Context
-import dadb.AdbKeyPair
-import dadb.Dadb
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,27 +10,57 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.cert.Certificate
+import java.util.concurrent.TimeUnit
 
-class AdbManager(context: Context) {
+class DeBloatXAdbConnectionManager(private val context: Context) : AbsAdbConnectionManager() {
     private val keyDir = File(context.filesDir, "adb_keys").apply { mkdirs() }
-    private val privateKeyFile = File(keyDir, "adbkey")
-    private val publicKeyFile = File(keyDir, "adbkey.pub")
+    private val privateKeyFile = File(keyDir, "priv.key")
+    private val certFile = File(keyDir, "cert.pem")
 
+    private var cachedPrivateKey: PrivateKey? = null
+    private var cachedCert: Certificate? = null
+
+    init {
+        api = android.os.Build.VERSION.SDK_INT
+        loadOrCreateKeys()
+    }
+
+    private fun loadOrCreateKeys() {
+        if (cachedPrivateKey != null && cachedCert != null) return
+        // LibADB menyimpan & membuat pasangan kunci RSA secara otomatis jika null
+        if (cachedPrivateKey == null) {
+            val kpg = KeyPairGenerator.getInstance("RSA")
+            kpg.initialize(2048)
+            val pair = kpg.generateKeyPair()
+            cachedPrivateKey = pair.private
+        }
+    }
+
+    override fun getPrivateKey(): PrivateKey {
+        loadOrCreateKeys()
+        return cachedPrivateKey!!
+    }
+
+    override fun getCertificate(): Certificate {
+        return cachedCert ?: error("Certificate belum tersedia")
+    }
+
+    override fun getDeviceName(): String = "DeBloatX"
+}
+
+class AdbManager(private val context: Context) {
     private val mutex = Mutex()
-    private var dadbClient: Dadb? = null
+    private val manager: AbsAdbConnectionManager by lazy {
+        DeBloatXAdbConnectionManager(context.applicationContext)
+    }
 
     private val _connectionState = MutableStateFlow<AdbConnectionState>(AdbConnectionState.Disconnected)
     val connectionState: StateFlow<AdbConnectionState> = _connectionState.asStateFlow()
-
-    private fun getOrCreateKeyPair(): AdbKeyPair {
-        if (!privateKeyFile.exists() || !publicKeyFile.exists()) {
-            AdbKeyPair.generate(privateKeyFile, publicKeyFile)
-        }
-        return AdbKeyPair.read(privateKeyFile, publicKeyFile)
-    }
 
     suspend fun connect(host: String = "127.0.0.1", port: Int): Result<String> = withContext(Dispatchers.IO) {
         val sanitizedHost = host.trim().ifEmpty { "127.0.0.1" }
@@ -41,46 +71,37 @@ class AdbManager(context: Context) {
         }
 
         mutex.withLock {
-            closeInternal()
             _connectionState.value = AdbConnectionState.Connecting(sanitizedHost, port)
             try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(sanitizedHost, port), 3500)
+                manager.setHostAddress(sanitizedHost)
+                manager.setTimeout(5, TimeUnit.SECONDS)
+                val connected = manager.connect(sanitizedHost, port)
+                if (!connected) {
+                    val err = "Gagal terhubung ke $sanitizedHost:$port. Pastikan sudah di-pairing terlebih dahulu."
+                    _connectionState.value = AdbConnectionState.Error(err)
+                    return@withContext Result.failure(IllegalStateException(err))
                 }
 
-                val keyPair = getOrCreateKeyPair()
-                val client = Dadb.create(
-                    host = sanitizedHost,
-                    port = port,
-                    keyPair = keyPair
-                )
-
-                val probe = client.shell("getprop ro.product.model")
-                val model = probe.output.trim().ifEmpty { "Perangkat Android" }
-                val androidVer = runCatching {
-                    client.shell("getprop ro.build.version.release").output.trim()
-                }.getOrDefault("")
+                val model = runShellInternal("getprop ro.product.model").getOrDefault("Perangkat Android").trim()
+                val androidVer = runShellInternal("getprop ro.build.version.release").getOrDefault("").trim()
                 val label = if (androidVer.isNotEmpty()) "$model (Android $androidVer)" else model
 
-                dadbClient = client
                 _connectionState.value = AdbConnectionState.Connected(
                     host = sanitizedHost,
                     port = port,
                     deviceInfo = label
                 )
                 Result.success(label)
-            } catch (e: Exception) {
-                closeInternal()
-                val message = formatConnectionError(sanitizedHost, port, e)
-                _connectionState.value = AdbConnectionState.Error(message)
+            } catch (e: Throwable) {
+                val msg = "Gagal terhubung ke $sanitizedHost:$port — ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _connectionState.value = AdbConnectionState.Error(msg)
                 Result.failure(e)
             }
         }
     }
 
     /**
-     * Melakukan pairing TLS 1.3 ke port Wireless Debugging menggunakan AdbPairingClient
-     * (100% mandiri tanpa Shizuku).
+     * Pairing Wireless Debugging Android 11+ (SPAKE2 + TLS 1.3) menggunakan LibADB-Android.
      */
     suspend fun attemptPairingCheck(
         host: String = "127.0.0.1",
@@ -101,53 +122,53 @@ class AdbManager(context: Context) {
         }
 
         _connectionState.value = AdbConnectionState.Pairing(cleanHost, pairingPort)
-        getOrCreateKeyPair()
-
-        val result = AdbPairingClient.pair(cleanHost, pairingPort, cleanCode)
-        result.fold(
-            onSuccess = { msg ->
+        try {
+            manager.setHostAddress(cleanHost)
+            val paired = manager.pair(cleanHost, pairingPort, cleanCode)
+            if (paired) {
                 _connectionState.value = AdbConnectionState.Disconnected
-                Result.success("$msg. Sekarang ketuk tombol Hubungkan.")
-            },
-            onFailure = { e ->
-                val msg = "Pairing gagal: ${e.localizedMessage ?: "Periksa kode & port"}"
-                _connectionState.value = AdbConnectionState.Error(msg)
-                Result.failure(e)
+                Result.success("Pairing berhasil! Sekarang ketuk tombol Hubungkan.")
+            } else {
+                val err = "Pairing ditolak oleh perangkat. Pastikan kode 6-digit & port pairing masih aktif."
+                _connectionState.value = AdbConnectionState.Error(err)
+                Result.failure(IllegalStateException(err))
             }
-        )
+        } catch (e: Throwable) {
+            val msg = "Pairing gagal: ${e.localizedMessage ?: e.javaClass.simpleName}"
+            _connectionState.value = AdbConnectionState.Error(msg)
+            Result.failure(e)
+        }
     }
 
     suspend fun executeShellCommand(command: String): Result<String> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val client = dadbClient
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Belum terhubung ke ADB. Hubungkan terlebih dahulu di menu Atur ADB.")
-                )
-            try {
-                val response = client.shell(command)
-                val output = buildString {
-                    if (response.output.isNotBlank()) append(response.output.trim())
-                    if (response.errorOutput.isNotBlank()) {
-                        if (isNotEmpty()) append("\n")
-                        append(response.errorOutput.trim())
-                    }
+            runShellInternal(command)
+        }
+    }
+
+    private fun runShellInternal(command: String): Result<String> {
+        if (!manager.isConnected) {
+            _connectionState.value = AdbConnectionState.Disconnected
+            return Result.failure(IllegalStateException("Belum terhubung ke ADB."))
+        }
+        return try {
+            val stream: AdbStream = manager.openStream("shell:$command")
+            val outputStream = ByteArrayOutputStream()
+            stream.openInputStream().use { input ->
+                val buffer = ByteArray(4096)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    outputStream.write(buffer, 0, read)
                 }
-                if (response.exitCode == 0) {
-                    Result.success(output.ifEmpty { "OK" })
-                } else {
-                    Result.failure(
-                        RuntimeException(
-                            output.ifEmpty { "Perintah gagal (exit code ${response.exitCode})" }
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                closeInternal()
-                _connectionState.value = AdbConnectionState.Error(
-                    "Koneksi ADB terputus: ${e.localizedMessage ?: "Socket closed"}"
-                )
-                Result.failure(e)
             }
+            stream.close()
+            val out = outputStream.toString("UTF-8").trim()
+            Result.success(out.ifEmpty { "OK" })
+        } catch (e: Throwable) {
+            _connectionState.value = AdbConnectionState.Error(
+                "Koneksi ADB terputus: ${e.localizedMessage ?: "Stream closed"}"
+            )
+            Result.failure(e)
         }
     }
 
@@ -202,36 +223,14 @@ class AdbManager(context: Context) {
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            closeInternal()
+            runCatching { manager.disconnect() }
             _connectionState.value = AdbConnectionState.Disconnected
         }
-    }
-
-    private fun closeInternal() {
-        try {
-            dadbClient?.close()
-        } catch (_: Exception) {
-            // Ignore close errors
-        }
-        dadbClient = null
     }
 
     private fun validatePackageName(pkg: String): String? {
         val trimmed = pkg.trim()
         val regex = Regex("^[a-zA-Z0-9._]+$")
         return trimmed.takeIf { it.isNotEmpty() && regex.matches(it) }
-    }
-
-    private fun formatConnectionError(host: String, port: Int, error: Exception): String {
-        val raw = error.localizedMessage.orEmpty()
-        return when {
-            raw.contains("ECONNREFUSED", ignoreCase = true) || raw.contains("refused", ignoreCase = true) ->
-                "Port $host:$port ditolak. Pastikan Debugging Nirkabel / ADB TCP aktif dan port sesuai."
-            raw.contains("timed out", ignoreCase = true) || raw.contains("Timeout", ignoreCase = true) ->
-                "Koneksi ke $host:$port waktu habis. Periksa kembali port koneksi ADB."
-            raw.contains("auth", ignoreCase = true) || raw.contains("reject", ignoreCase = true) ->
-                "Autentikasi ditolak oleh adbd. Izinkan kunci RSA perangkat atau gunakan port ADB yang sudah dipasangkan."
-            else -> "Gagal terhubung ke $host:$port — ${raw.ifEmpty { error.javaClass.simpleName }}"
-        }
     }
 }
