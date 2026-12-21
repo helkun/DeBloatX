@@ -35,6 +35,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-</application>
+
+        <receiver
+            android:name="com.example.adb.PairingReplyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.adb.ACTION_REPLY_PAIRING" />
+            </intent-filter>
+        </receiver>
+
+    </application>
 
 </manifest>
