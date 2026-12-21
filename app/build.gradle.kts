@@ -119,9 +119,12 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
-  // implementation(libs.dadb)
-  implementation("dev.rikka.shizuku:api:13.1.5")
-  implementation("dev.rikka.shizuku:provider:13.1.5")
+
+  // ADB Client lokal & modul Wireless Debugging Pairing (TLS 1.3 + X.509)
+  implementation(libs.dadb)
+  implementation("org.conscrypt:conscrypt-android:2.5.2")
+  implementation("org.bouncycastle:bcpkix-jdk15on:1.70")
+
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
