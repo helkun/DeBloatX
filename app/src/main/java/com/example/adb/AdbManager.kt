@@ -1,8 +1,7 @@
 package com.example.adb
 
 import android.content.Context
-import dadb.AdbKeyPair
-import dadb.Dadb
+import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,170 +9,195 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
+import rikka.shizuku.Shizuku
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.lang.reflect.Method
 
-class AdbManager(context: Context) {
-    private val keyDir = File(context.filesDir, "adb_keys").apply { mkdirs() }
-    private val privateKeyFile = File(keyDir, "adbkey")
-    private val publicKeyFile = File(keyDir, "adbkey.pub")
-
+class AdbManager(@Suppress("UNUSED_PARAMETER") context: Context) {
     private val mutex = Mutex()
-    private var dadbClient: Dadb? = null
 
     private val _connectionState = MutableStateFlow<AdbConnectionState>(AdbConnectionState.Disconnected)
     val connectionState: StateFlow<AdbConnectionState> = _connectionState.asStateFlow()
 
-    private fun getOrCreateKeyPair(): AdbKeyPair {
-        if (!privateKeyFile.exists() || !publicKeyFile.exists()) {
-            AdbKeyPair.generate(privateKeyFile, publicKeyFile)
-        }
-        return AdbKeyPair.read(privateKeyFile, publicKeyFile)
+    private val requestCodeShizuku = 1001
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshShizukuState()
     }
 
-    suspend fun connect(host: String = "127.0.0.1", port: Int): Result<String> = withContext(Dispatchers.IO) {
-        val sanitizedHost = host.trim().ifEmpty { "127.0.0.1" }
-        if (port !in 1..65535) {
-            val err = "Port tidak valid (1–65535)."
-            _connectionState.value = AdbConnectionState.Error(err)
-            return@withContext Result.failure(IllegalArgumentException(err))
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        _connectionState.value = AdbConnectionState.Disconnected
+    }
+
+    private val permissionResultListener =
+        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == requestCodeShizuku) {
+                if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    _connectionState.value = AdbConnectionState.Connected(
+                        host = "Shizuku",
+                        port = 0,
+                        deviceInfo = "Shizuku Aktif (Siap Digunakan)"
+                    )
+                } else {
+                    _connectionState.value = AdbConnectionState.Error(
+                        "Izin Shizuku ditolak. Buka aplikasi Shizuku lalu izinkan DeBloatX."
+                    )
+                }
+            }
         }
 
+    init {
+        try {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            refreshShizukuState()
+        } catch (_: Throwable) {
+            _connectionState.value = AdbConnectionState.Disconnected
+        }
+    }
+
+    private fun refreshShizukuState() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                _connectionState.value = AdbConnectionState.Disconnected
+                return
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                _connectionState.value = AdbConnectionState.Connected(
+                    host = "Shizuku",
+                    port = 0,
+                    deviceInfo = "Shizuku Aktif (Siap Digunakan)"
+                )
+            } else {
+                _connectionState.value = AdbConnectionState.Disconnected
+            }
+        } catch (_: Throwable) {
+            _connectionState.value = AdbConnectionState.Disconnected
+        }
+    }
+
+    /**
+     * Menghubungkan DeBloatX ke layanan Shizuku resmi (menggantikan dadb).
+     * Parameter host & port tetap dipertahankan agar kompatibel dengan UI yang ada.
+     */
+    suspend fun connect(
+        @Suppress("UNUSED_PARAMETER") host: String = "127.0.0.1",
+        @Suppress("UNUSED_PARAMETER") port: Int = 0
+    ): Result<String> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            closeInternal()
-            _connectionState.value = AdbConnectionState.Connecting(sanitizedHost, port)
+            _connectionState.value = AdbConnectionState.Connecting("Shizuku", 0)
             try {
-                // Quick TCP reachability check before ADB handshake so failures return fast
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(sanitizedHost, port), 3500)
+                if (!Shizuku.pingBinder()) {
+                    val err = "Layanan Shizuku belum berjalan. Buka aplikasi Shizuku dan aktifkan terlebih dahulu."
+                    _connectionState.value = AdbConnectionState.Error(err)
+                    return@withContext Result.failure(IllegalStateException(err))
                 }
 
-                val keyPair = getOrCreateKeyPair()
-                val client = Dadb.create(
-                    host = sanitizedHost,
-                    port = port,
-                    keyPair = keyPair
-                )
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    if (Shizuku.shouldShowRequestPermissionRationale()) {
+                        val err = "Izin Shizuku ditolak. Berikan izin DeBloatX di dalam aplikasi Shizuku."
+                        _connectionState.value = AdbConnectionState.Error(err)
+                        return@withContext Result.failure(SecurityException(err))
+                    }
+                    Shizuku.requestPermission(requestCodeShizuku)
+                    return@withContext Result.success("Meminta izin Shizuku...")
+                }
 
-                val probe = client.shell("getprop ro.product.model")
-                val model = probe.output.trim().ifEmpty { "Perangkat Android" }
-                val androidVer = runCatching {
-                    client.shell("getprop ro.build.version.release").output.trim()
-                }.getOrDefault("")
-                val label = if (androidVer.isNotEmpty()) "$model (Android $androidVer)" else model
+                val probe = executeShellInternal("getprop ro.product.model")
+                val model = probe.getOrNull()?.trim().orEmpty().ifEmpty { "Perangkat Android" }
+                val androidVer = executeShellInternal("getprop ro.build.version.release")
+                    .getOrNull()?.trim().orEmpty()
+                val label = if (androidVer.isNotEmpty()) "$model (Android $androidVer)" else "$model (Shizuku)"
 
-                dadbClient = client
                 _connectionState.value = AdbConnectionState.Connected(
-                    host = sanitizedHost,
-                    port = port,
+                    host = "Shizuku",
+                    port = 0,
                     deviceInfo = label
                 )
                 Result.success(label)
-            } catch (e: Exception) {
-                closeInternal()
-                val message = formatConnectionError(sanitizedHost, port, e)
-                _connectionState.value = AdbConnectionState.Error(message)
+            } catch (e: Throwable) {
+                val msg = "Gagal terhubung ke Shizuku: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _connectionState.value = AdbConnectionState.Error(msg)
                 Result.failure(e)
             }
         }
     }
 
     /**
-     * Checks reachability and TLS handshake on the Wireless Debugging pairing port.
-     * Note: Android 11+ Wireless Debugging pairing uses TLS 1.3 + BoringSSL SPAKE2.
-     * Pure-JVM `dadb` handles direct ADB TCP/shell connections once trusted/authorized.
+     * Tetap dipertahankan agar tidak memutus pemanggilan dari ViewModel/UI.
      */
     suspend fun attemptPairingCheck(
-        host: String = "127.0.0.1",
-        pairingPort: Int,
-        pairingCode: String
+        @Suppress("UNUSED_PARAMETER") host: String = "127.0.0.1",
+        @Suppress("UNUSED_PARAMETER") pairingPort: Int = 0,
+        @Suppress("UNUSED_PARAMETER") pairingCode: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanHost = host.trim().ifEmpty { "127.0.0.1" }
-        val cleanCode = pairingCode.filter { it.isDigit() }
-        if (pairingPort !in 1..65535) {
-            val err = "Port pairing tidak valid (1–65535)."
-            _connectionState.value = AdbConnectionState.Error(err)
-            return@withContext Result.failure(IllegalArgumentException(err))
-        }
-        if (cleanCode.length != 6) {
-            val err = "Kode pairing harus tepat 6 digit angka."
-            _connectionState.value = AdbConnectionState.Error(err)
-            return@withContext Result.failure(IllegalArgumentException(err))
-        }
-
-        _connectionState.value = AdbConnectionState.Pairing(cleanHost, pairingPort)
-        try {
-            // Ensure local ADB RSA keypair exists before pairing/connecting
-            getOrCreateKeyPair()
-
-            // Verify pairing TLS endpoint is reachable and responsive
-            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            })
-            val sslContext = SSLContext.getInstance("TLS")
-            sslContext.init(null, trustAll, SecureRandom())
-
-            sslContext.socketFactory.createSocket().use { socket ->
-                socket.soTimeout = 4000
-                socket.connect(InetSocketAddress(cleanHost, pairingPort), 4000)
-                if (socket is javax.net.ssl.SSLSocket) {
-                    socket.startHandshake()
-                }
-            }
-
-            _connectionState.value = AdbConnectionState.Disconnected
-            Result.success(
-                "Port pairing TLS terdeteksi di $cleanHost:$pairingPort. " +
-                    "Catatan: Pairing SPAKE2 penuh memerlukan izin perangkat/ADB TCP. " +
-                    "Masukkan Port Koneksi ADB di bawah lalu ketuk Hubungkan Sekarang."
-            )
-        } catch (e: Exception) {
-            val msg = "Tidak dapat menjangkau port pairing $cleanHost:$pairingPort. " +
-                "Pastikan dialog \"Pasangkan dengan kode\" masih terbuka. (${e.localizedMessage ?: "Timeout"})"
+        if (Shizuku.pingBinder()) {
+            Result.success("Shizuku terdeteksi aktif! Langsung ketuk tombol Hubungkan.")
+        } else {
+            val msg = "Shizuku belum aktif. Instal & aktifkan Shizuku resmi dari Play Store, lalu ketuk Hubungkan."
             _connectionState.value = AdbConnectionState.Error(msg)
-            Result.failure(e)
+            Result.failure(IllegalStateException(msg))
         }
     }
 
     suspend fun executeShellCommand(command: String): Result<String> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val client = dadbClient
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Belum terhubung ke ADB. Hubungkan terlebih dahulu di menu Atur ADB.")
+            executeShellInternal(command)
+        }
+    }
+
+    private fun executeShellInternal(command: String): Result<String> {
+        return try {
+            if (!Shizuku.pingBinder()) {
+                _connectionState.value = AdbConnectionState.Disconnected
+                return Result.failure(
+                    IllegalStateException("Shizuku tidak aktif. Aktifkan Shizuku terlebih dahulu.")
                 )
-            try {
-                val response = client.shell(command)
-                val output = buildString {
-                    if (response.output.isNotBlank()) append(response.output.trim())
-                    if (response.errorOutput.isNotBlank()) {
-                        if (isNotEmpty()) append("\n")
-                        append(response.errorOutput.trim())
-                    }
-                }
-                if (response.exitCode == 0) {
-                    Result.success(output.ifEmpty { "OK" })
-                } else {
-                    Result.failure(
-                        RuntimeException(
-                            output.ifEmpty { "Perintah gagal (exit code ${response.exitCode})" }
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                closeInternal()
-                _connectionState.value = AdbConnectionState.Error(
-                    "Koneksi ADB terputus: ${e.localizedMessage ?: "Socket closed"}"
-                )
-                Result.failure(e)
             }
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                return Result.failure(
+                    SecurityException("Izin Shizuku belum diberikan untuk DeBloatX.")
+                )
+            }
+
+            // Shizuku.newProcess menggunakan refleksi karena visibility private di Shizuku API 13.x
+            val newProcessMethod: Method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            ).apply { isAccessible = true }
+
+            val process = newProcessMethod.invoke(
+                null,
+                arrayOf("sh", "-c", command),
+                null,
+                null
+            ) as Process
+
+            val stdout = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText().trim() }
+            val stderr = BufferedReader(InputStreamReader(process.errorStream)).use { it.readText().trim() }
+            val exitCode = process.waitFor()
+
+            val output = buildString {
+                if (stdout.isNotBlank()) append(stdout)
+                if (stderr.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append(stderr)
+                }
+            }
+
+            if (exitCode == 0) {
+                Result.success(output.ifEmpty { "OK" })
+            } else {
+                Result.failure(
+                    RuntimeException(output.ifEmpty { "Perintah gagal (exit code $exitCode)" })
+                )
+            }
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -228,36 +252,13 @@ class AdbManager(context: Context) {
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            closeInternal()
             _connectionState.value = AdbConnectionState.Disconnected
         }
-    }
-
-    private fun closeInternal() {
-        try {
-            dadbClient?.close()
-        } catch (_: Exception) {
-            // Ignore close errors
-        }
-        dadbClient = null
     }
 
     private fun validatePackageName(pkg: String): String? {
         val trimmed = pkg.trim()
         val regex = Regex("^[a-zA-Z0-9._]+$")
         return trimmed.takeIf { it.isNotEmpty() && regex.matches(it) }
-    }
-
-    private fun formatConnectionError(host: String, port: Int, error: Exception): String {
-        val raw = error.localizedMessage.orEmpty()
-        return when {
-            raw.contains("ECONNREFUSED", ignoreCase = true) || raw.contains("refused", ignoreCase = true) ->
-                "Port $host:$port ditolak. Pastikan Debugging Nirkabel / ADB TCP aktif dan port sesuai."
-            raw.contains("timed out", ignoreCase = true) || raw.contains("Timeout", ignoreCase = true) ->
-                "Koneksi ke $host:$port waktu habis. Periksa kembali port koneksi ADB."
-            raw.contains("auth", ignoreCase = true) || raw.contains("reject", ignoreCase = true) ->
-                "Autentikasi ditolak oleh adbd. Izinkan kunci RSA perangkat atau gunakan port ADB yang sudah dipasangkan."
-            else -> "Gagal terhubung ke $host:$port — ${raw.ifEmpty { error.javaClass.simpleName }}"
-        }
     }
 }
