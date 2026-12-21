@@ -1,0 +1,78 @@
+<resources>
+    <string name="app_name">DeBloatX</string>
+    <string name="tagline">Manajer Sistem &amp; Debloater ADB Lokal</string>
+
+    <!-- Navigation -->
+    <string name="nav_apps">Aplikasi</string>
+    <string name="nav_history">Riwayat &amp; Pulihkan</string>
+
+    <!-- Connection Status -->
+    <string name="adb_connected">Terhubung ADB</string>
+    <string name="adb_disconnected">Belum Terhubung</string>
+    <string name="adb_pairing">Menyambungkan…</string>
+    <string name="adb_error">Gagal Terhubung</string>
+    <string name="adb_reconnect">Sambung Ulang</string>
+    <string name="adb_disconnect">Putuskan</string>
+    <string name="adb_setup_button">Atur ADB</string>
+
+    <!-- Filter Tabs -->
+    <string name="filter_all">Semua</string>
+    <string name="filter_system">Aplikasi Sistem</string>
+    <string name="filter_bloatware">Saran Hapus</string>
+    <string name="filter_removed">Nonaktif / Dihapus</string>
+    <string name="filter_user">Aplikasi Pengguna</string>
+
+    <!-- Sort Options -->
+    <string name="sort_name">Nama A–Z</string>
+    <string name="sort_safety">Status Keamanan</string>
+    <string name="sort_size">Ukuran APK</string>
+
+    <!-- Safety Levels -->
+    <string name="safety_safe">Aman Dihapus</string>
+    <string name="safety_caution">Hati-Hati</string>
+    <string name="safety_vital">Sistem Vital</string>
+
+    <!-- Actions -->
+    <string name="action_uninstall">Hapus</string>
+    <string name="action_disable">Bekukan</string>
+    <string name="action_restore">Pulihkan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_confirm">Lanjutkan</string>
+    <string name="action_select_all">Pilih Semua</string>
+    <string name="action_clear_selection">Bersihkan</string>
+    <string name="action_export_json">Ekspor JSON</string>
+    <string name="action_import_json">Impor JSON</string>
+    <string name="action_clear_history">Hapus Riwayat</string>
+    <string name="action_open_dev_settings">Buka Opsi Developer</string>
+
+    <!-- Search & Empty States -->
+    <string name="search_placeholder">Cari nama aplikasi atau package…</string>
+    <string name="empty_apps_title">Tidak ada aplikasi ditemukan</string>
+    <string name="empty_apps_subtitle">Coba ubah filter atau kata kunci pencarian.</string>
+    <string name="empty_history_title">Belum ada riwayat aksi</string>
+    <string name="empty_history_subtitle">Aplikasi yang dihapus atau dibekukan akan tersimpan di sini agar mudah dipulihkan kapan saja.</string>
+
+    <!-- Pairing Sheet -->
+    <string name="pairing_title">Koneksi Debugging Nirkabel</string>
+    <string name="pairing_subtitle">Terhubung langsung ke perangkat ini via localhost 127.0.0.1 tanpa Root &amp; tanpa Shizuku.</string>
+    <string name="pairing_step_1">Buka Pengaturan → Opsi Developer → Debugging Nirkabel (Wireless Debugging).</string>
+    <string name="pairing_step_2">Aktifkan Debugging Nirkabel lalu pilih "Pasangkan perangkat dengan kode penyambungan".</string>
+    <string name="pairing_step_3">Masukkan Kode 6-digit &amp; Port di bawah ini, atau gunakan mode layar terpisah (split-screen).</string>
+    <string name="pairing_ip_label">Alamat IP Lokal</string>
+    <string name="pairing_port_label">Port Pairing (Opsional)</string>
+    <string name="pairing_code_label">Kode Pairing 6-Digit</string>
+    <string name="pairing_connect_port_label">Port Koneksi ADB</string>
+    <string name="pairing_discovered_label">Layanan Terdeteksi Otomatis (mDNS)</string>
+    <string name="pairing_scan_nsd">Pindai Ulang</string>
+    <string name="pairing_connect_btn">Hubungkan Sekarang</string>
+    <string name="pairing_pair_btn">Uji Pairing &amp; Simpan</string>
+
+    <!-- Warnings & Dialogs -->
+    <string name="vital_warning_title">Peringatan Sistem Vital</string>
+    <string name="vital_warning_message">Aplikasi ini termasuk komponen inti Android. Menghapus atau membekukannya dapat menyebabkan bootloop, gagal menerima panggilan, atau sistem tidak stabil.</string>
+    <string name="bulk_progress_title">Menjalankan Operasi Massal</string>
+    <string name="export_success">Backup JSON berhasil disimpan</string>
+    <string name="import_success">Backup JSON berhasil diimpor</string>
+    <string name="import_error">Gagal membaca file JSON backup</string>
+</resources>

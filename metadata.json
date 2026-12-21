@@ -1,0 +1,6 @@
+{
+  "name": "DeBloatX",
+  "description": "Manajer aplikasi sistem dan debloater Android offline berbasis ADB lokal tanpa root.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
