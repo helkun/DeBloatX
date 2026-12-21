@@ -175,7 +175,8 @@ dependencies {
   // "ksp"(libs.moshi.kotlin.codegen)
 }
 
-
 configurations.all {
   exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
+  exclude(group = "org.bouncycastle", module = "bcutil-jdk15on")
+  exclude(group = "org.bouncycastle", module = "bcpkix-jdk15on")
 }
