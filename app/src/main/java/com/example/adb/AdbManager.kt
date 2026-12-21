@@ -210,13 +210,22 @@ class AdbManager(private val context: Context) {
         if (lastPort in 1..65535) {
             val reconnected = runCatching {
                 runCatching { manager.disconnect() }
+                Thread.sleep(250)
                 manager.setHostAddress(lastHost)
+                manager.setTimeout(8, TimeUnit.SECONDS)
                 manager.connect(lastHost, lastPort)
             }.getOrDefault(false)
 
             if (reconnected) {
                 val secondTry = runShellRaw(command)
-                if (secondTry.isSuccess) return secondTry
+                if (secondTry.isSuccess) {
+                    _connectionState.value = AdbConnectionState.Connected(
+                        host = lastHost,
+                        port = lastPort,
+                        deviceInfo = "Terhubung Kembali"
+                    )
+                    return secondTry
+                }
             }
         }
 
