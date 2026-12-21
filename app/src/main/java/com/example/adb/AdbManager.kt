@@ -206,11 +206,11 @@ class AdbManager(private val context: Context) {
         val firstTry = runShellRaw(command)
         if (firstTry.isSuccess) return firstTry
 
-        // Auto-reconnect 1x jika stream sempat terputus di tengah jalan
+        // Auto-reconnect 1x dengan disconnect bersih & jeda 500ms agar socket adbd tidak macet
         if (lastPort in 1..65535) {
             val reconnected = runCatching {
                 runCatching { manager.disconnect() }
-                Thread.sleep(250)
+                Thread.sleep(500)
                 manager.setHostAddress(lastHost)
                 manager.setTimeout(8, TimeUnit.SECONDS)
                 manager.connect(lastHost, lastPort)
