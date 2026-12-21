@@ -29,8 +29,12 @@ import javax.net.ssl.X509TrustManager
 object AdbPairingClient {
 
     init {
-        if (Security.getProvider("Conscrypt") == null) {
-            Security.insertProviderAt(Conscrypt.newProvider(), 1)
+        try {
+            if (Security.getProvider("Conscrypt") == null) {
+                Security.insertProviderAt(Conscrypt.newProvider(), 1)
+            }
+        } catch (_: Throwable) {
+            // Cegah force close saat startup jika native Conscrypt gagal dimuat
         }
     }
 
