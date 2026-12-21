@@ -12,9 +12,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.util.Date
 import java.util.concurrent.TimeUnit
 
 class DeBloatXAdbConnectionManager(private val context: Context) : AbsAdbConnectionManager() {
@@ -32,13 +38,25 @@ class DeBloatXAdbConnectionManager(private val context: Context) : AbsAdbConnect
 
     private fun loadOrCreateKeys() {
         if (cachedPrivateKey != null && cachedCert != null) return
-        // LibADB menyimpan & membuat pasangan kunci RSA secara otomatis jika null
-        if (cachedPrivateKey == null) {
-            val kpg = KeyPairGenerator.getInstance("RSA")
-            kpg.initialize(2048)
-            val pair = kpg.generateKeyPair()
-            cachedPrivateKey = pair.private
-        }
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048)
+        val pair = kpg.generateKeyPair()
+        cachedPrivateKey = pair.private
+
+        val now = System.currentTimeMillis()
+        val startDate = Date(now - 24L * 60 * 60 * 1000)
+        val endDate = Date(now + 3650L * 24 * 60 * 60 * 1000)
+        val dn = X500Name("CN=DeBloatX, O=Helkun Studio, C=ID")
+        val certBuilder = JcaX509v3CertificateBuilder(
+            dn,
+            BigInteger.valueOf(now),
+            startDate,
+            endDate,
+            dn,
+            pair.public
+        )
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(pair.private)
+        cachedCert = JcaX509CertificateConverter().getCertificate(certBuilder.build(signer))
     }
 
     override fun getPrivateKey(): PrivateKey {
