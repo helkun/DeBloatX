@@ -1,7 +1,12 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -34,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -56,9 +63,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.adb.AdbConnectionState
 import com.example.adb.DiscoveredAdbService
 import com.example.adb.DiscoveredServiceType
+import com.example.adb.PairingNotificationHelper
 import com.example.data.prefs.UserPreferences
 import com.example.ui.theme.LocalSafetyColors
 
@@ -73,7 +82,8 @@ fun PairingBottomSheet(
     onRescan: () -> Unit,
     onConnect: (host: String, port: Int) -> Unit,
     onTestPairing: (host: String, pairingPort: Int, code: String) -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val safety = LocalSafetyColors.current
@@ -86,6 +96,49 @@ fun PairingBottomSheet(
     var pairingCodeInput by remember { mutableStateOf("") }
     var connectPortInput by remember(preferences.lastConnectPort) {
         mutableStateOf(preferences.lastConnectPort.toString())
+    }
+    var notifFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val launchPairingNotification: () -> Unit = {
+        val cleanHost = hostInput.trim().ifEmpty { "127.0.0.1" }
+        val port = pairingPortInput.toIntOrNull() ?: 0
+        val shown = PairingNotificationHelper.showPairingNotification(
+            context = context,
+            host = cleanHost,
+            pairingPort = port
+        )
+        val feedback = if (shown) {
+            true to "Notifikasi pairing dikirim! Buka Opsi Developer, tarik panel notifikasi, lalu ketuk \"Kirim Kode\"."
+        } else {
+            false to "Notifikasi diblokir. Aktifkan izin notifikasi DeBloatX di Pengaturan aplikasi."
+        }
+        notifFeedback = feedback
+        onShowMessage(feedback.second)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchPairingNotification()
+        } else {
+            val msg = "Izin notifikasi ditolak. Izinkan notifikasi agar input kode pairing Direct Reply bisa muncul."
+            notifFeedback = false to msg
+            onShowMessage(msg)
+        }
+    }
+
+    val triggerNotificationPairing: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchPairingNotification()
+        }
     }
 
     ModalBottomSheet(
@@ -440,7 +493,47 @@ fun PairingBottomSheet(
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+
+            // Tombol Pairing via Notifikasi (Direct Reply)
+            FilledTonalButton(
+                onClick = triggerNotificationPairing,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pairing_notification_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Pairing via Notifikasi")
+            }
+
+            notifFeedback?.let { (success, message) ->
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (success) safety.safeBg else safety.vitalBg,
+                    border = BorderStroke(
+                        1.dp,
+                        (if (success) safety.safeAccent else safety.vitalAccent).copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (success) safety.safeFg else safety.vitalFg,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(

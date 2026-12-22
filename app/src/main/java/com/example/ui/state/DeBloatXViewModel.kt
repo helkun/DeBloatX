@@ -15,6 +15,7 @@ import com.example.data.prefs.UserPreferences
 import com.example.scanner.AppEntry
 import com.example.scanner.SafetyLevel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 class DeBloatXViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as DeBloatXApp
@@ -78,6 +80,16 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
 
     private val _showPairingSheet = MutableStateFlow(false)
     val showPairingSheet: StateFlow<Boolean> = _showPairingSheet.asStateFlow()
+
+    private data class LocalAppStatusOverride(
+        val isEnabled: Boolean,
+        val isUninstalledForUser0: Boolean,
+        val timestampMs: Long = System.currentTimeMillis()
+    )
+
+    // Menyimpan status lokal sementara agar hasil Restore/Disable/Uninstall langsung terlihat
+    // dan tidak tertimpa oleh cache PackageManager lama atau saat ADB sedang reconnect.
+    private val localStatusOverrides = ConcurrentHashMap<String, LocalAppStatusOverride>()
 
     val filteredApps: StateFlow<List<AppEntry>> = combine(
         _allApps,
@@ -178,15 +190,82 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refreshApps() {
+    fun refreshApps(forceIgnoreReconnect: Boolean = false) {
         viewModelScope.launch {
+            if (!forceIgnoreReconnect && adbManager.isReconnecting.value) {
+                return@launch
+            }
             _isLoadingApps.value = true
             val isConnected = connectionState.value.isConnected
-            val adbAll = if (isConnected) adbManager.queryAllPackagesIncludingUninstalled() else emptySet()
-            val adbDisabled = if (isConnected) adbManager.queryDisabledPackages() else emptySet()
+            val adbAllRes = if (isConnected && !adbManager.isReconnecting.value) {
+                adbManager.queryAllPackagesIncludingUninstalledResult()
+            } else {
+                null
+            }
+            val adbDisabledRes = if (isConnected && !adbManager.isReconnecting.value) {
+                adbManager.queryDisabledPackagesResult()
+            } else {
+                null
+            }
+
+            val adbQuerySucceeded = adbAllRes?.isSuccess == true && adbDisabledRes?.isSuccess == true
+            val adbAll = adbAllRes?.getOrNull() ?: emptySet()
+            val adbDisabled = adbDisabledRes?.getOrNull() ?: emptySet()
+
             val scanned = appScanner.scanInstalledApps(adbAll, adbDisabled)
-            _allApps.value = scanned
+            val merged = applyLocalOverrides(scanned, adbQuerySucceeded)
+            _allApps.value = merged
             _isLoadingApps.value = false
+        }
+    }
+
+    private fun applyLocalAppUpdate(packageName: String, actionType: ActionType) {
+        val override = when (actionType) {
+            ActionType.RESTORED -> LocalAppStatusOverride(isEnabled = true, isUninstalledForUser0 = false)
+            ActionType.DISABLED -> LocalAppStatusOverride(isEnabled = false, isUninstalledForUser0 = false)
+            ActionType.UNINSTALLED -> LocalAppStatusOverride(isEnabled = false, isUninstalledForUser0 = true)
+        }
+        localStatusOverrides[packageName] = override
+
+        _allApps.update { currentList ->
+            currentList.map { entry ->
+                if (entry.packageName == packageName) {
+                    entry.copy(
+                        isEnabled = override.isEnabled,
+                        isUninstalledForUser0 = override.isUninstalledForUser0
+                    )
+                } else {
+                    entry
+                }
+            }
+        }
+    }
+
+    private fun applyLocalOverrides(
+        scanned: List<AppEntry>,
+        adbQuerySucceeded: Boolean
+    ): List<AppEntry> {
+        if (localStatusOverrides.isEmpty()) return scanned
+        val now = System.currentTimeMillis()
+        val protectWindowMs = if (adbQuerySucceeded) 20_000L else 60_000L
+
+        return scanned.map { entry ->
+            val override = localStatusOverrides[entry.packageName] ?: return@map entry
+            val matchesScanned = entry.isEnabled == override.isEnabled &&
+                entry.isUninstalledForUser0 == override.isUninstalledForUser0
+            if (matchesScanned) {
+                localStatusOverrides.remove(entry.packageName)
+                entry
+            } else if (!adbQuerySucceeded || (now - override.timestampMs) < protectWindowMs) {
+                // Pertahankan status lokal yang baru berhasil diubah agar tidak kembali ke status lama
+                entry.copy(
+                    isEnabled = override.isEnabled,
+                    isUninstalledForUser0 = override.isUninstalledForUser0
+                )
+            } else {
+                localStatusOverrides.remove(entry.packageName)
+                entry
+            }
         }
     }
 
@@ -238,9 +317,14 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
             val result = when (actionType) {
                 ActionType.UNINSTALLED -> adbManager.uninstallForUser0(appEntry.packageName)
                 ActionType.DISABLED -> adbManager.disableForUser0(appEntry.packageName)
-                ActionType.RESTORED -> adbManager.restorePackage(appEntry.packageName)
+                ActionType.RESTORED -> adbManager.restorePackage(
+                    packageName = appEntry.packageName,
+                    isDisabledOnly = !appEntry.isUninstalledForUser0 && !appEntry.isEnabled,
+                    isUninstalledForUser0 = appEntry.isUninstalledForUser0
+                )
             }
             result.onSuccess {
+                applyLocalAppUpdate(appEntry.packageName, actionType)
                 historyRepo.recordAction(
                     appName = appEntry.appName,
                     packageName = appEntry.packageName,
@@ -267,8 +351,14 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            val result = adbManager.restorePackage(item.packageName)
+            val knownApp = _allApps.value.firstOrNull { it.packageName == item.packageName }
+            val result = adbManager.restorePackage(
+                packageName = item.packageName,
+                isDisabledOnly = knownApp != null && !knownApp.isUninstalledForUser0 && !knownApp.isEnabled,
+                isUninstalledForUser0 = knownApp?.isUninstalledForUser0 ?: false
+            )
             result.onSuccess {
+                applyLocalAppUpdate(item.packageName, ActionType.RESTORED)
                 historyRepo.recordAction(
                     appName = item.appName,
                     packageName = item.packageName,
@@ -317,11 +407,17 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
                 val res = when (actionType) {
                     ActionType.UNINSTALLED -> adbManager.uninstallForUser0(entry.packageName)
                     ActionType.DISABLED -> adbManager.disableForUser0(entry.packageName)
-                    ActionType.RESTORED -> adbManager.restorePackage(entry.packageName)
+                    ActionType.RESTORED -> adbManager.restorePackage(
+                        packageName = entry.packageName,
+                        isDisabledOnly = !entry.isUninstalledForUser0 && !entry.isEnabled,
+                        isUninstalledForUser0 = entry.isUninstalledForUser0
+                    )
                 }
 
                 if (res.isSuccess) {
                     successCount++
+                    // Langsung perbarui state lokal agar daftar & tab "Nonaktif / Dihapus" ter-update seketika
+                    applyLocalAppUpdate(entry.packageName, actionType)
                     historyRepo.recordAction(
                         appName = entry.appName,
                         packageName = entry.packageName,
@@ -348,17 +444,28 @@ class DeBloatXViewModel(application: Application) : AndroidViewModel(application
                         logs = logs.toList()
                     )
                 }
+
+                if (index < targets.lastIndex) {
+                    delay(250L)
+                }
             }
 
             _bulkOperation.update { it?.copy(isRunning = false, isFinished = true) }
             _selectedPackages.value = emptySet()
             emitMessage("Selesai: $successCount berhasil, $failCount gagal.")
-            refreshApps()
         }
     }
 
     fun dismissBulkDialog() {
+        val hadSuccess = (_bulkOperation.value?.successCount ?: 0) > 0
         _bulkOperation.value = null
+        if (hadSuccess) {
+            refreshApps()
+        }
+    }
+
+    fun showMessage(text: String) {
+        emitMessage(text)
     }
 
     fun clearHistory() {

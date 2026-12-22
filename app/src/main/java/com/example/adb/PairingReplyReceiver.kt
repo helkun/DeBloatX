@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import com.example.DeBloatXApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -49,7 +50,14 @@ class PairingReplyReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val adbManager = AdbManager(context.applicationContext)
+                val app = context.applicationContext as? DeBloatXApp
+                val adbManager = app?.adbManager ?: AdbManager(context.applicationContext)
+                app?.preferences?.saveConnectionEndpoint(
+                    host = host,
+                    connectPort = 0,
+                    pairingPort = pairingPort
+                )
+
                 val result = adbManager.attemptPairingCheck(
                     host = host,
                     pairingPort = pairingPort,
@@ -65,7 +73,8 @@ class PairingReplyReceiver : BroadcastReceiver() {
                     PairingNotificationHelper.updateStatus(
                         context = context,
                         title = "Pairing Gagal",
-                        message = result.exceptionOrNull()?.localizedMessage ?: "Periksa kembali port & kode 6-digit.",
+                        message = result.exceptionOrNull()?.localizedMessage
+                            ?: "Periksa kembali port & kode 6-digit.",
                         isError = true
                     )
                 }

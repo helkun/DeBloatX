@@ -276,7 +276,8 @@ fun DeBloatXRoot(
             onRescan = viewModel::rescanNsd,
             onConnect = viewModel::connectAdb,
             onTestPairing = viewModel::testPairing,
-            onDisconnect = viewModel::disconnectAdb
+            onDisconnect = viewModel::disconnectAdb,
+            onShowMessage = viewModel::showMessage
         )
     }
 
